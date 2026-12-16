@@ -33,6 +33,10 @@ export function createHttpApp(): express.Express {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    console.error("HOST must be 127.0.0.1, localhost, or ::1. Game control only works over loopback.");
+    process.exit(1);
+  }
   createHttpApp().listen(port, host, () => {
     console.error(`geometry-dash-mcp listening on http://${host}:${port}`);
   });

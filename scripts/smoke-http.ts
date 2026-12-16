@@ -15,7 +15,7 @@ try {
   connected = true;
 
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
 
   const daily = await client.callTool({
     name: "gd_get_daily_level",

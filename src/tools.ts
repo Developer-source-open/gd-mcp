@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { CHARACTER_LIMIT, NO_CONTROL_CHARS } from "./constants.js";
+import { getGameState, sendControlCommand } from "./control.js";
 import {
   OFFICIAL_SONG_MAX,
   findUser,
@@ -36,6 +37,43 @@ const RATED_FILTERS = ["any", "rated", "unrated"] as const;
 const LEADERBOARD_BOARDS = ["top", "creators"] as const;
 const LEADERBOARD_STATS = ["stars", "moons", "demons", "user_coins"] as const;
 const TIMELY_KINDS = ["daily", "weekly"] as const;
+const CONTROL_ACTIONS = [
+  "press",
+  "release",
+  "tap",
+  "release_all",
+  "pause",
+  "resume",
+  "restart",
+  "reset",
+  "quit",
+  "practice",
+  "noclip",
+  "speed",
+  "timewarp",
+  "teleport",
+  "flip_gravity",
+  "complete",
+  "load_level",
+  "level_info",
+  "open_editor",
+  "playtest",
+  "stop_playtest",
+  "undo",
+  "redo",
+  "save_level",
+  "open_scene",
+  "back",
+  "key",
+  "text",
+  "click",
+  "mouse_down",
+  "mouse_move",
+  "mouse_up"
+] as const;
+const CONTROL_BUTTONS = ["jump", "left", "right"] as const;
+const CONTROL_SCENES = ["menu", "creator", "levels", "search", "garage", "gauntlets", "map"] as const;
+const CONTROL_KEY_MODES = ["tap", "down", "up"] as const;
 
 const ResponseFormatSchema = z
   .enum(["markdown", "json"])
@@ -171,6 +209,41 @@ function formatLeaderboardMarkdown(
     }
   }
   return lines.join("\n");
+}
+
+function formatControlValue(value: unknown): string {
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "unknown";
+    return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, "");
+  }
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "none";
+  return JSON.stringify(value);
+}
+
+function formatControlLines(data: Record<string, unknown>, indent = ""): string[] {
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries(data)) {
+    if (key === "ok" || value === null || value === undefined) continue;
+    const label = key.replaceAll("_", " ");
+    if (Array.isArray(value)) {
+      lines.push(`${indent}- ${label}: ${value.length > 0 ? value.map(formatControlValue).join(", ") : "none"}`);
+    } else if (typeof value === "object") {
+      const nested = formatControlLines(value as Record<string, unknown>, `${indent}  `);
+      if (nested.length > 0) {
+        lines.push(`${indent}- ${label}:`);
+        lines.push(...nested);
+      }
+    } else {
+      lines.push(`${indent}- ${label}: ${formatControlValue(value)}`);
+    }
+  }
+  return lines;
+}
+
+function formatControlMarkdown(title: string, data: Record<string, unknown>): string {
+  return [`# ${title}`, ...formatControlLines(data)].join("\n");
 }
 
 function fitPage<T>(
@@ -465,6 +538,166 @@ export function registerTools(server: McpServer): void {
         formatLevelMarkdown(result.level, 2)
       ];
       return respond(data, lines.join("\n"), response_format);
+    }
+  );
+
+  server.registerTool(
+    "gd_get_game_state",
+    {
+      title: "Get game state",
+      description:
+        "Read the current state of Geometry Dash on this computer through the local gd-control Geode mod bridge: mode, level and progress, attempts, clicks, practice and noclip flags, player position, vehicle, gravity and speed, editor undo counts, and any pending level download. Requires the MCP server and game on the same computer with the gd-control mod loaded. Example: no arguments.",
+      inputSchema: z.strictObject({
+        response_format: ResponseFormatSchema
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async ({ response_format }, ctx) => {
+      const state = await getGameState(ctx.mcpReq.signal);
+      return respond(state, formatControlMarkdown("Geometry Dash state", state), response_format);
+    }
+  );
+
+  server.registerTool(
+    "gd_control_game",
+    {
+      title: "Control Geometry Dash",
+      description:
+        "Control Geometry Dash on this computer through the local gd-control Geode mod bridge. Gameplay: press, release, tap, and release_all buttons jump, left, or right for player 1 or 2. Run: pause, resume, restart, reset, quit, practice, noclip, speed, timewarp, teleport, flip_gravity, and complete. Levels: load_level by ID, level_info by ID, open_editor for the current, new, or saved level, playtest, stop_playtest, undo, redo, and save_level. UI: open_scene (menu, creator, levels, search, garage, gauntlets, map), back, key, text, click, mouse_down, mouse_move, and mouse_up. Requires the MCP server and game on the same computer with the gd-control mod loaded. Examples: action='tap', button='jump'; action='load_level', level_id=10565740; action='teleport', x=300, y=120; action='click', screen_x=0.5, screen_y=0.5.",
+      inputSchema: z.strictObject({
+        action: z.enum(CONTROL_ACTIONS).describe("Control action to run."),
+        button: z.enum(CONTROL_BUTTONS).optional().describe("Gameplay button for press, release, or tap."),
+        player: z.union([z.literal(1), z.literal(2)]).default(1).describe("Player to affect: 1 or 2. Default 1."),
+        duration_ms: z
+          .number()
+          .int()
+          .min(10)
+          .max(2000)
+          .optional()
+          .describe("Hold time in milliseconds for tap or click. Default 50 for tap and 30 for click."),
+        enabled: z.boolean().optional().describe("For practice or noclip: true enables, false disables, omit to toggle."),
+        speed: z.number().min(0.1).max(5).optional().describe("Game speed multiplier for speed, from 0.1 to 5."),
+        seconds: z.number().min(-10).max(10).optional().describe("Time warp in seconds for timewarp, from -10 to 10."),
+        x: z.number().min(-1_000_000).max(1_000_000).optional().describe("Game x coordinate for teleport."),
+        y: z.number().min(-1_000_000).max(1_000_000).optional().describe("Game y coordinate for teleport."),
+        screen_x: z.number().min(0).max(1).optional().describe("Window x position from 0 (left) to 1 (right) for click, mouse_down, mouse_move, or mouse_up."),
+        screen_y: z.number().min(0).max(1).optional().describe("Window y position from 0 (top) to 1 (bottom) for click, mouse_down, mouse_move, or mouse_up."),
+        upside_down: z.boolean().optional().describe("For flip_gravity: true makes gravity upside down, false makes it normal, omit to toggle."),
+        level_id: z.number().int().min(1).max(200_000_000).optional().describe("Geometry Dash level ID for load_level, level_info, or open_editor."),
+        new_level: z.boolean().default(false).describe("For open_editor: true creates a new level in the editor."),
+        scene: z.enum(CONTROL_SCENES).optional().describe("Scene to open for open_scene."),
+        key: z.string().trim().min(1).max(32).optional().describe("Key name for key, such as space, enter, escape, up, a, or f1."),
+        key_mode: z.enum(CONTROL_KEY_MODES).default("tap").describe("For key: tap presses and releases, down holds, up releases."),
+        text: z
+          .string()
+          .min(1)
+          .max(256)
+          .refine(
+            (value) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value),
+            "Text contains unsupported control characters."
+          )
+          .optional()
+          .describe("Text to type with the game's keyboard dispatcher."),
+        response_format: ResponseFormatSchema
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (
+      {
+        action,
+        button,
+        player,
+        duration_ms,
+        enabled,
+        speed,
+        seconds,
+        x,
+        y,
+        screen_x,
+        screen_y,
+        upside_down,
+        level_id,
+        new_level,
+        scene,
+        key,
+        key_mode,
+        text,
+        response_format
+      },
+      ctx
+    ) => {
+      if ((action === "press" || action === "release" || action === "tap") && !button) {
+        throw new Error(`button is required for action '${action}'. Use 'jump', 'left', or 'right'.`);
+      }
+      if (action === "speed" && speed === undefined) {
+        throw new Error("speed is required for action 'speed'. Use a value from 0.1 to 5.");
+      }
+      if (action === "timewarp" && seconds === undefined) {
+        throw new Error("seconds is required for action 'timewarp'. Use a value from -10 to 10.");
+      }
+      if (action === "teleport" && (x === undefined || y === undefined)) {
+        throw new Error("x and y are required for action 'teleport'.");
+      }
+      if (
+        (action === "click" || action === "mouse_down" || action === "mouse_move" || action === "mouse_up") &&
+        (screen_x === undefined || screen_y === undefined)
+      ) {
+        throw new Error(`screen_x and screen_y are required for action '${action}'. Use values from 0 to 1.`);
+      }
+      if ((action === "load_level" || action === "level_info") && level_id === undefined) {
+        throw new Error(`level_id is required for action '${action}'.`);
+      }
+      if (action === "open_editor" && new_level && level_id !== undefined) {
+        throw new Error("Use either level_id or new_level for 'open_editor', not both.");
+      }
+      if (action === "open_scene" && !scene) {
+        throw new Error("scene is required for action 'open_scene'.");
+      }
+      if (action === "key" && !key) {
+        throw new Error("key is required for action 'key'.");
+      }
+      if (action === "text" && !text) {
+        throw new Error("text is required for action 'text'.");
+      }
+      const command: Record<string, unknown> = { action };
+      const fields: Record<string, unknown> = {
+        button,
+        player,
+        duration_ms,
+        enabled,
+        speed,
+        seconds,
+        x,
+        y,
+        screen_x,
+        screen_y,
+        upside_down,
+        level_id,
+        new_level,
+        scene,
+        key,
+        key_mode,
+        text
+      };
+      for (const [name, value] of Object.entries(fields)) {
+        if (value !== undefined) command[name] = value;
+      }
+      const result = await sendControlCommand(command, ctx.mcpReq.signal);
+      return respond(
+        result,
+        formatControlMarkdown(`Geometry Dash: ${action.replaceAll("_", " ")}`, result),
+        response_format
+      );
     }
   );
 }

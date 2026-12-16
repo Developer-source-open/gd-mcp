@@ -1,7 +1,7 @@
 {
   "name": "geometry-dash-mcp",
   "version": "1.0.0",
-  "description": "A free, read-only MCP server for live Geometry Dash level, player, and leaderboard data.",
+  "description": "A free MCP server for live Geometry Dash data and local game control.",
   "license": "MIT",
   "type": "module",
   "bin": {

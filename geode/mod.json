@@ -1,0 +1,11 @@
+{
+  "geode": "6.1.0",
+  "gd": {
+    "mac": "2.2091"
+  },
+  "id": "gdmcp.control",
+  "name": "GD MCP Control",
+  "version": "v1.0.0",
+  "developer": "GD MCP Contributors",
+  "description": "Local control bridge for the GD MCP server. Lets an AI agent read and control Geometry Dash on this computer."
+}

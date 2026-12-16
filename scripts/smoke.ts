@@ -3,8 +3,10 @@ import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const EXPECTED_TOOLS = [
+  "gd_control_game",
   "gd_find_user",
   "gd_get_daily_level",
+  "gd_get_game_state",
   "gd_get_leaderboard",
   "gd_get_level",
   "gd_get_user",
